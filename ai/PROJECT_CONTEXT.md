@@ -31,6 +31,9 @@ del catalogo, con foco en un flujo de registro rapido para los encargados.
   calculo de ganancia neta e historico conservado aunque cambien las reglas.
 - Egresos operativos administrables, con impacto en ganancia neta y detalle
   de reparto/reembolsos para socios.
+- Consulta financiera externa de solo lectura mediante MCP y API con clave
+  privada dedicada; preparada para un conector personalizado de Muse.
+  Ver `docs/MUSE_REPORTING.md` (pendiente activacion en hosting y cuenta real).
 - Catalogo, precios y usuarios administrables desde el panel de Admin.
 
 ## Stack
@@ -68,6 +71,8 @@ del catalogo, con foco en un flujo de registro rapido para los encargados.
   configuracion; ADMINISTRATIVE consulta historial/comisiones y puede editar
   fecha, forma de pago y comentarios de servicios).
 - `/change-password`: cambio obligatorio de contrasena en primer acceso.
+- `/api/mcp` y `/api/integrations/finance`: consultas financieras externas,
+  autenticadas con `REPORTING_API_KEY`, deshabilitadas sin clave valida.
 
 ## Comandos principales
 

@@ -32,8 +32,9 @@ del catalogo, con foco en un flujo de registro rapido para los encargados.
 - Egresos operativos administrables, con impacto en ganancia neta y detalle
   de reparto/reembolsos para socios.
 - Consulta financiera externa de solo lectura mediante MCP y API con clave
-  privada dedicada; preparada para un conector personalizado de Muse.
-  Ver `docs/MUSE_REPORTING.md` (pendiente activacion en hosting y cuenta real).
+  privada dedicada para Muse: resumenes y detalle relacionado de egresos,
+  servicios y comisiones; catalogos con personal, socios, precios y reglas.
+  Ver `docs/MUSE_REPORTING.md` para contrato y estado de despliegue.
 - Catalogo, precios y usuarios administrables desde el panel de Admin.
 
 ## Stack

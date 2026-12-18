@@ -1,8 +1,12 @@
 # Consulta financiera desde Muse
 
-Estado: implementado y probado localmente; pendiente despliegue, configuración
-de credencial y prueba final desde la cuenta de Muse. No se ha conectado Muse
-a los datos de producción.
+Estado (2026-12-17): v1.0 desplegada y autenticada; el usuario ya consulta datos
+desde Muse. Ampliación v1.1 preparada y probada localmente para consultar fechas,
+capturistas y relaciones; pendiente publicación y actualización del esquema del
+conector existente. Conserva la misma credencial y las mismas dos herramientas.
+
+Versión publicada: commit `97c1dd3`, build Hostinger
+`01a2866e-74c6-78d4-a0eb-048179037478`. No hubo migraciones pendientes.
 
 ## Acceso preparado
 
@@ -23,6 +27,13 @@ variable privada en el hosting y como credencial segura del conector. No ponerla
 en chats, URLs, archivos versionados, capturas ni variables `NEXT_PUBLIC_*`.
 Para revocar acceso, eliminar o cambiar la variable y reiniciar el servidor.
 
+En el archivo privado `hbuilds/config/.env` de este hosting, guardar el valor
+hexadecimal sin comillas: el servidor tomó las comillas literalmente. Después
+de normalizarlo, un reinicio no actualizó el valor de la versión publicada;
+un nuevo build sí lo hizo. Si se cambia la clave, reconstruir y verificar la
+autenticación además de reiniciar. No reconstruir el conjunto de variables con
+los valores enmascarados que devuelve la API de Hostinger.
+
 ## Qué puede leer
 
 | Reporte | Datos |
@@ -31,7 +42,10 @@ Para revocar acceso, eliminar o cambiar la variable y reiniciar el servidor.
 | `income` | Ingresos agrupados por paquete, categoría de servicio, vehículo y forma de pago. |
 | `expenses` | Egresos agrupados por concepto, tomado de caja y reembolsable. |
 | `commissions` | Comisiones históricas agrupadas por persona, tipo y valor aplicado. |
-| `catalogs` | Paquetes/vehículos activos e inactivos y significado de categorías de servicio, formas de pago y tipos de comisión. |
+| `expense_details` | Cada egreso: ID, fecha operativa y de captura, concepto, notas, importe, origen, capturista y socio relacionado. |
+| `wash_details` | Cada servicio: fecha, placa, notas, descripción especial, responsable, participantes, paquete, vehículo y comisiones históricas con sus personas. |
+| `commission_details` | Cada comisión individual con el servicio, fecha, persona, responsable, paquete y vehículo relacionados. |
+| `catalogs` | Personal y socios con rol/estado/porcentaje, paquetes, vehículos, precios, reglas actuales de comisión y mapa de relaciones. |
 
 Los egresos tienen conceptos libres; no existe un catálogo formal de categorías.
 Los importes se devuelven como cadenas decimales con dos cifras en MXN.
@@ -44,9 +58,56 @@ reembolsos ya están incluidos en los egresos y no se descuentan dos veces.
 Estos datos no acreditan que se hayan pagado comisiones o reembolsos ni
 representan el saldo de efectivo disponible.
 
-No se devuelven correos, contraseñas, sesiones, placas, notas de servicios o
-egresos, fotografías, videos, enlaces privados ni credenciales de infraestructura.
-Los nombres del equipo y conceptos de egresos sí forman parte del reporte.
+Los reportes de detalle exponen notas operativas y placas para identificar y
+analizar los registros, además de sus personas y relaciones. Los resúmenes no
+incluyen esos campos. No se devuelven correos, contraseñas, sesiones,
+fotografías, videos, enlaces privados ni credenciales de infraestructura.
+
+## Relaciones y filtros de detalle (v1.1)
+
+Todos los detalles requieren `from`/`to` y admiten `limit`/`offset`. Los filtros
+se combinan con AND; buscar texto usa coincidencia parcial, no SQL libre.
+Los totales y `count` corresponden a todos los resultados filtrados, no solo
+a la página devuelta. Los resúmenes anteriores conservan su contrato y no
+aceptan filtros de detalle: se rechazan con 400 para evitar totales engañosos.
+
+| Reporte | Filtros opcionales |
+| --- | --- |
+| `expense_details` | `expenseId`, `createdById`, `partnerId`, `search` en concepto, `takenFromCash`, `reimbursable`. |
+| `wash_details` | `washId`, `createdById`, `userId`, `packageId`, `vehicleTypeId`, `paymentType`, `category`, `search` en placa/notas/descripción especial/paquete. |
+| `commission_details` | `washId`, `userId`, `createdById`, `packageId`, `vehicleTypeId`, `paymentType`, `category`. |
+
+En la API GET los IDs y `limit`/`offset` se envían como números; los booleanos
+son exactamente `true` o `false`. En MCP son números y booleanos JSON.
+
+`Expense.createdBy` es el capturista original; `Expense.partner` es el socio
+relacionado con el reembolso. `expenseDate` y `expenseDay` son la fecha operativa;
+`createdAt` es la captura. `updatedAt` no identifica al último editor: ese dato
+no se guarda. `expenseDay`/`serviceDay` se devuelven como YYYY-MM-DD de CDMX;
+los timestamps se devuelven como ISO UTC.
+
+`Wash.createdBy` es el responsable asignado. Un administrativo puede registrar
+un servicio a su nombre; el campo no prueba quién operó la captura. La fecha
+operativa editable del servicio es `Wash.createdAt`. Participantes y personas
+que comisionan se relacionan por separado; puede existir una comisión sin
+participación. `netBeforeExpenses` por servicio solo descuenta sus comisiones.
+
+Los catálogos incluyen IDs estables, roles y estados actuales del personal,
+`isPartner`, porcentajes de socios, precios y reglas actuales con sus relaciones.
+La prioridad de reglas es paquete+vehículo, paquete y categoría; no se usan para
+recalcular el histórico. Los nombres y atributos de catálogos son actuales.
+
+`catalogs` admite `limit` (1–100, defecto 100) y `offset`. Cada colección pagina
+independientemente con ese mismo par: servicios, vehículos, personal, precios y
+reglas. `pagination.more` indica cuáles tienen más datos; seguir
+`pagination.nextOffset` hasta `pagination.hasMore=false`. `relationships` explica
+las claves foráneas y el significado de cada relación.
+
+Para actualizar un conector existente en Muse, pedirle que vuelva a leer
+`tools/list` y actualice los parámetros de `consultar_finanzas` y
+`consultar_catalogos_financieros` a la versión 1.1; conservar URL y credencial.
+Si usa un adaptador API con enums guardados, debe ampliar también sus valores de
+`report`. No necesita una clave nueva ni permisos de escritura.
 
 ## Desplegar y habilitar
 
@@ -81,9 +142,12 @@ Después del despliegue, pedir a Muse lo siguiente (sin incluir la clave):
 > ese MCP con Bearer, configura el conector usando la API GET
 > https://seashell-coyote-471453.hostingersite.com/api/integrations/finance con
 > el mismo header. Usa from y to como fechas YYYY-MM-DD de Ciudad de México,
-> ambas incluidas, máximo 366 días. report puede ser summary, income, expenses
-> o commissions. limit es un entero de 1 a 100 (50 por defecto), offset empieza
-> en 0. Para catálogos usa únicamente report=catalogs, sin fechas. Sigue
+> ambas incluidas, máximo 366 días. report puede ser summary, income, expenses,
+> commissions, expense_details, wash_details o commission_details. Para fechas
+> individuales y quién capturó un egreso usa expense_details; filtra conceptos
+> con search, como publicidad. limit es un entero de 1 a 100 (50 por defecto),
+> offset empieza en 0. Para catálogos usa report=catalogs, sin fechas; admite
+> limit/offset y devuelve personal, socios, precios, reglas y relaciones. Sigue
 > hasMore y nextOffset para recorrer desgloses; los totales incluyen todo el
 > periodo aunque una página solo incluya algunos grupos. Todos los importes
 > están en MXN. Confirma la conexión consultando un día que yo elija.
@@ -114,7 +178,11 @@ La API admite solo GET. Ejemplos de parámetros (la credencial va en el header):
 ?from=2026-12-01&to=2026-12-17&report=income&limit=50&offset=0
 ?from=2026-12-01&to=2026-12-17&report=expenses
 ?from=2026-12-01&to=2026-12-17&report=commissions
-?report=catalogs
+?from=2026-01-01&to=2026-12-17&report=expense_details&search=publicidad
+?from=2026-12-01&to=2026-12-17&report=expense_details&createdById=1&takenFromCash=true
+?from=2026-12-01&to=2026-12-17&report=wash_details&userId=1
+?from=2026-12-01&to=2026-12-17&report=commission_details&washId=1
+?report=catalogs&limit=100&offset=0
 ```
 
 `from`/`to` son obligatorios excepto para catálogos. Se validan fechas reales

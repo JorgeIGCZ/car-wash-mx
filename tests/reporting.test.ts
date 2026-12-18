@@ -40,9 +40,17 @@ test("finance inputs reject impossible, reversed, unbounded dates and arbitrary 
     { ...valid, from: "2026-1-01" }, { ...valid, from: "1800-01-01" },
     { ...valid, limit: 101 }, { ...valid, offset: -1 },
     { ...valid, report: "sql" }, { ...valid, sql: "SELECT * FROM User" },
+    { ...valid, report: "summary", search: "publicidad" },
+    { ...valid, report: "income", createdById: 1 },
+    { ...valid, report: "expense_details", userId: 1 },
+    { ...valid, report: "commission_details", search: "texto" },
+    { ...valid, report: "wash_details", partnerId: 1 },
+    { ...valid, report: "expense_details", createdById: 0 },
+    { ...valid, report: "expense_details", takenFromCash: "false" },
   ]) assert.equal(financeInputSchema.safeParse(invalid).success, false, JSON.stringify(invalid));
   assert.equal(financeInputSchema.safeParse({ from: "2024-01-01", to: "2024-12-31" }).success, true);
   assert.equal(financeInputSchema.safeParse({ from: "2024-01-01", to: "2025-01-01" }).success, false);
+  assert.equal(financeInputSchema.safeParse({ ...valid, report: "expense_details", search: "publicidad", takenFromCash: false }).success, true);
 });
 
 test("Mexico City inclusive boundaries work independently of server TZ and across former DST", () => {
@@ -78,6 +86,8 @@ test("MCP initializes and discovers only read tools without querying the databas
     const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const { result } = await listed.json();
     assert.equal(result.tools.length, 2);
+    assert(result.tools[0].inputSchema.properties.report.enum.includes("expense_details"));
+    assert(result.tools[0].inputSchema.properties.report.enum.includes("commission_details"));
     for (const tool of result.tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.annotations.destructiveHint, false);

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { detailFilterNames, detailFiltersByReport, getFinancialDetails, reportingPersonSelect } from "@/lib/reporting/details";
 
 const DAY_MS = 86_400_000;
 const TIME_ZONE = "America/Mexico_City";
@@ -16,16 +17,34 @@ export const financeInputShape = {
     .describe("Primer día incluido, YYYY-MM-DD, hora de Ciudad de México."),
   to: z.string().refine(isCalendarDate, "Usa una fecha real YYYY-MM-DD entre 2000 y 2099.")
     .describe("Último día incluido, YYYY-MM-DD, hora de Ciudad de México. Máximo 366 días por consulta."),
-  report: z.enum(["summary", "income", "expenses", "commissions"]).default("summary")
-    .describe("summary: totales y ganancia neta; income: ingresos por servicio/vehículo/pago; expenses: egresos por concepto; commissions: comisiones históricas por persona, tipo y valor."),
+  report: z.enum(["summary", "income", "expenses", "commissions", "expense_details", "wash_details", "commission_details"]).default("summary")
+    .describe("summary: totales; income/expenses/commissions: agrupaciones; expense_details: egresos con fecha, capturista, notas y socio; wash_details: servicios con responsable, participantes, vehículo, paquete y comisiones; commission_details: cada comisión con persona y servicio."),
   limit: z.number().int().min(1).max(100).default(50),
   offset: z.number().int().min(0).max(10000).default(0),
+  expenseId: z.number().int().positive().optional().describe("Solo expense_details: ID exacto del egreso."),
+  washId: z.number().int().positive().optional().describe("wash_details/commission_details: ID del servicio."),
+  userId: z.number().int().positive().optional().describe("wash_details: responsable, participante o comisionista; commission_details: persona que genera la comisión."),
+  createdById: z.number().int().positive().optional().describe("Detalles: capturista original del egreso o responsable asignado del servicio."),
+  partnerId: z.number().int().positive().optional().describe("Solo expense_details: socio asociado al reembolso."),
+  packageId: z.number().int().positive().optional().describe("Detalles de servicios/comisiones: paquete."),
+  vehicleTypeId: z.number().int().positive().optional().describe("Detalles de servicios/comisiones: tipo de vehículo."),
+  search: z.string().trim().min(1).max(160).optional().describe("expense_details: contiene este texto en concepto (ej. publicidad). wash_details: buscar en placa, notas, descripción especial o nombre de paquete."),
+  takenFromCash: z.boolean().optional().describe("Solo expense_details: egreso tomado de caja."),
+  reimbursable: z.boolean().optional().describe("Solo expense_details: egreso marcado reembolsable."),
+  paymentType: z.enum(["CASH", "CARD", "TRANSFER"]).optional().describe("Detalles de servicios/comisiones: forma de pago del servicio."),
+  category: z.enum(["NORMAL", "INTERIOR", "SPECIAL"]).optional().describe("Detalles de servicios/comisiones: categoría del paquete."),
 };
 
 export const financeInputSchema = z.object(financeInputShape).strict().superRefine((input, ctx) => {
   const days = (Date.parse(`${input.to}T00:00:00Z`) - Date.parse(`${input.from}T00:00:00Z`)) / DAY_MS + 1;
   if (days < 1 || days > 366) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "El rango debe estar ordenado y contener entre 1 y 366 días." });
+  }
+  const allowed = detailFiltersByReport[input.report] ?? [];
+  for (const filter of detailFilterNames) {
+    if (input[filter] !== undefined && !allowed.includes(filter)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [filter], message: `El filtro ${filter} no aplica al reporte ${input.report}. Usa un reporte de detalle compatible.` });
+    }
   }
 });
 
@@ -66,6 +85,10 @@ export async function getFinanceReport(rawInput: unknown) {
   const expenseWhere = { expenseDate: date };
   const metadata = { currency: "MXN", timeZone: TIME_ZONE, from: input.from, to: input.to,
     generatedAt: new Date().toISOString(), report: input.report, monetaryFormat: "decimal string, 2 decimals" };
+
+  if (detailFiltersByReport[input.report]) {
+    return { ...metadata, ...await getFinancialDetails(input, date) };
+  }
 
   if (input.report === "summary") {
     const [income, commissions, expenses, cashExpenses, reimbursements] = await prisma.$transaction([
@@ -137,12 +160,49 @@ export async function getFinanceReport(rawInput: unknown) {
     })), input.limit, input.offset) };
 }
 
-export async function getFinanceCatalogs() {
-  const [services, vehicles] = await prisma.$transaction([
-    prisma.servicePackage.findMany({ select: { id: true, name: true, category: true, active: true }, orderBy: { id: "asc" } }),
-    prisma.vehicleType.findMany({ select: { id: true, name: true, active: true }, orderBy: { id: "asc" } }),
+export const catalogInputShape = {
+  limit: z.number().int().min(1).max(100).default(100),
+  offset: z.number().int().min(0).max(10000).default(0),
+};
+export const catalogInputSchema = z.object(catalogInputShape).strict();
+
+export async function getFinanceCatalogs(rawInput: unknown = {}) {
+  const { limit, offset } = catalogInputSchema.parse(rawInput);
+  const pagination = { take: limit + 1, skip: offset };
+  const [services, vehicles, personnel, prices, rules] = await prisma.$transaction([
+    prisma.servicePackage.findMany({ select: { id: true, name: true, description: true, category: true, active: true, requiresCustomPrice: true, requiresDescription: true }, orderBy: { id: "asc" }, ...pagination }),
+    prisma.vehicleType.findMany({ select: { id: true, name: true, active: true, requiresCustom: true }, orderBy: { id: "asc" }, ...pagination }),
+    prisma.user.findMany({ select: { ...reportingPersonSelect, isPartner: true, partnerSharePercentage: true }, orderBy: { id: "asc" }, ...pagination }),
+    prisma.servicePrice.findMany({ select: { id: true, packageId: true, vehicleTypeId: true, amount: true,
+      package: { select: { id: true, name: true, category: true } }, vehicleType: { select: { id: true, name: true } },
+    }, orderBy: { id: "asc" }, ...pagination }),
+    prisma.commissionRule.findMany({ select: { id: true, userId: true, packageId: true, vehicleTypeId: true, category: true,
+      scopeKey: true, type: true, value: true, user: { select: reportingPersonSelect },
+      package: { select: { id: true, name: true, category: true } }, vehicleType: { select: { id: true, name: true } },
+    }, orderBy: { id: "asc" }, ...pagination }),
   ]);
-  return { currency: "MXN", timeZone: TIME_ZONE, services, vehicles,
+  const more = { services: services.length > limit, vehicles: vehicles.length > limit, personnel: personnel.length > limit, prices: prices.length > limit, commissionRules: rules.length > limit };
+  const hasMore = Object.values(more).some(Boolean);
+  return { currency: "MXN", timeZone: TIME_ZONE, generatedAt: new Date().toISOString(),
+    services: services.slice(0, limit), vehicles: vehicles.slice(0, limit),
+    personnel: personnel.slice(0, limit).map((person) => ({ ...person, partnerSharePercentage: person.partnerSharePercentage === null ? null : Number(person.partnerSharePercentage).toFixed(2) })),
+    prices: prices.slice(0, limit).map((price) => ({ ...price, amount: Number(price.amount).toFixed(2) })),
+    commissionRules: rules.slice(0, limit).map((rule) => ({ ...rule, value: Number(rule.value).toFixed(2) })),
+    pagination: { limit, offset, hasMore, more, nextOffset: hasMore && offset + limit <= 10000 ? offset + limit : null,
+      definition: "Cada colección pagina independientemente con el mismo limit/offset. Seguir pagination.hasMore hasta completar todas; las colecciones cortas pueden estar vacías en páginas posteriores." },
+    relationships: [
+      { from: "Expense.createdById", to: "User.id", meaning: "Capturista original del egreso; no identifica quién lo editó después." },
+      { from: "Expense.partnerId", to: "User.id", meaning: "Socio asociado al reembolso, cuando existe." },
+      { from: "Wash.createdById", to: "User.id", meaning: "Responsable asignado del servicio; puede capturarse a su nombre." },
+      { from: "Wash.packageId", to: "ServicePackage.id", meaning: "Paquete y categoría del ingreso." },
+      { from: "Wash.vehicleTypeId", to: "VehicleType.id", meaning: "Tipo de vehículo." },
+      { from: "WashParticipant.(washId,userId)", to: "Wash.id / User.id", meaning: "Participantes adicionales al responsable." },
+      { from: "WashCommission.(washId,userId)", to: "Wash.id / User.id", meaning: "Comisión histórica de cada persona en cada servicio." },
+      { from: "CommissionRule.userId/packageId/vehicleTypeId", to: "User / ServicePackage / VehicleType", meaning: "Reglas actuales: paquete+vehículo prevalece sobre paquete y luego categoría; no recalcular el histórico." },
+      { from: "ServicePrice.(packageId,vehicleTypeId)", to: "ServicePackage.id / VehicleType.id", meaning: "Precio actual; no sustituye Wash.chargedPrice histórico." },
+    ],
+    detailReports: ["expense_details", "wash_details", "commission_details"],
+    dataLimits: "Los nombres, roles, estado de personas, socios y porcentajes son actuales. No hay auditoría del último editor ni estado de pago de comisiones/reembolsos. Las notas son datos operativos. No se exponen credenciales, correos, sesiones, archivos ni enlaces privados.",
     serviceCategories: { NORMAL: "Lavado normal", INTERIOR: "Interiores", SPECIAL: "Servicio especial" },
     paymentTypes: { CASH: "Efectivo", CARD: "Tarjeta", TRANSFER: "Transferencia" },
     commissionTypes: { PERCENTAGE: "Porcentaje", FIXED: "Monto fijo" },
